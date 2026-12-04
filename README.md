@@ -14,7 +14,7 @@ $ rscan
 
   Projects     50  C/C++ 14 · Rust 10 · TypeScript 7 · Git 6 · Go 5
   On disk      276 GB
-  Reclaimable  99.1 GB  in 49 regeneratable folders  →  rscan clean
+  Rebuildable  99.1 GB  deps, build output, caches in 49 folders  →  review: rscan clean
   Stale        13 projects  27.4 MB untouched for 90+ days  →  rscan stale
   At risk      33 repos  my-api, website, game, …  →  rscan status
   Biggest      engine 205 GB, renderer 23.4 GB, voxel-game 13.9 GB
@@ -61,11 +61,13 @@ CI. Turn it off with `update_check = false` in the config or `RSCAN_NO_UPDATE_CH
 
 | Command | What it does |
 |---|---|
-| `rscan` | Dashboard: projects, disk use, reclaimable space, stale projects, repos at risk |
-| `rscan projects` | List every project with type, size, cleanable space, last change |
+| `rscan` | Dashboard: projects, disk use, rebuildable space, stale projects, repos at risk |
+| `rscan projects` | List every project with type, size, rebuildable space, last change |
 | `rscan size [project]` | Real lines of code + stats and fun facts (alias `loc`) |
 | `rscan size --all` | Rank all your projects by lines of code, plus your language totals |
-| `rscan clean [targets]` | Safely delete regeneratable folders, with preview and confirmation |
+| `rscan clean [targets]` | Interactive: pick projects, see exactly what goes, confirm Y/N |
+| `rscan protect <name>` | Make sure `clean` never touches a project (`unprotect` to undo) |
+| `rscan history` | Everything `clean` has removed, and when |
 | `rscan scan [path]` | Lightning-fast disk usage breakdown of any folder or drive (alias `du`) |
 | `rscan stale` | Projects untouched for N days, what they cost, and if they are pushed |
 | `rscan status` | Git health everywhere: uncommitted, unpushed, no remote, stashes (alias `git`) |
@@ -86,12 +88,12 @@ Godot, Flutter, Swift, Zig, Elixir, PHP, Ruby…). It searches your home folder 
 
 ```
 $ rscan projects --sort size
-  PROJECT        TYPE         SIZE  CLEANABLE  LAST CHANGE   PATH
+  PROJECT        TYPE         SIZE  REBUILDABLE  LAST CHANGE   PATH
   engine         C/C++      205 GB    65.0 GB  just now      ~\projects\engine
   voxel-game     Rust      13.9 GB    13.6 GB  15 days ago   ~\projects\voxel-game
   website        TypeScript  424 MB    421 MB  2 days ago    ~\projects\website
   …
-  50 projects · 276 GB on disk · 99.1 GB regeneratable · 1.19 s
+  50 projects · 276 GB on disk · 99.1 GB rebuildable · 1.19 s
 ```
 
 Options: `--sort name|size|recent|reclaimable`, `--quick` (no sizes — instant), a filter word
@@ -131,37 +133,48 @@ $ rscan size
 Vendored code is excluded too: `vendor/`, `third_party/`, `external/`, `extern/` and package-manager
 checkouts such as an in-tree vcpkg.
 
-### `rscan clean` — free space safely
+### `rscan clean` — you pick, nothing is preselected
+
+`clean` only ever removes **rebuildable** folders — installed dependencies, build output and tool
+caches — never source code, `.git`, assets or settings. In a terminal it opens an interactive screen:
 
 ```
-$ rscan clean
-     SIZE  TYPE   FOR          PROJECT     FOLDER            REGENERATE WITH
-  30.5 GB  cache  vcpkg        engine      vcpkg\buildtrees  vcpkg install
-  13.6 GB  cache  Tool cache   voxel-game  .cache            rebuilt on demand
-  9.27 GB  build  CMake        engine      build\win-debug   cmake --preset / cmake -B
-  1.80 GB  build  Rust         rscan       target            cargo build
-   421 MB  deps   Node         website     node_modules      npm/pnpm/yarn install
-   109 MB  deps   Python venv  assetgen    .venv             python -m venv + pip install
-  …
-  Total 99.0 GB in 46 folders
-  deps 933 MB (5)  ·  build 40.8 GB (20)  ·  cache 57.3 GB (21)
-
-? What should be cleaned?
-❯ Everything listed — 99.0 GB in 46 folders
-  Build output + caches only — 98.1 GB (keep dependencies)
-  Dependencies only — 933 MB
-  Let me pick folders…
-  Cancel
+ rscan clean   Pick what to clean. Only rebuildable folders are removed — source code, .git and your files are never touched.
+╭ Projects · 3 with rebuildable folders · sorted by size ─────────────╮╭ engine — what gets removed ─────────────────╮
+│    PROJECT       TYPE        REBUILDABLE LAST CHANGE     WHAT       ││ ~\code\engine                               │
+│[x] engine        C/C++           9.00 GB 1 month ago     1 folder   ││    SIZE      KIND  FOLDER                   │
+│[ ] website       TypeScript       424 MB ● 1 hour ago    2 folders  ││[x]   9.00 GB build build\win-debug          │
+│ 🔒 my-game       Rust            13.0 GB 15 days ago     1 folder   ││ Rebuild with: cmake --preset / cmake -B     │
+╰─────────────────────────────────────────────────────────────────────╯╰─────────────────────────────────────────────╯
+ Selected: 1 project · 1 folder · 9.00 GB   Mode: delete permanently   Show: ☑ deps  ☑ build  ☑ cache
+  Space  Select   a  All/None   s  Sort: size   Enter  Clean…   q  Quit   Tab  Folders   p  Protect   r  Reverse   t  Mode
 ```
+
+- **Nothing is selected when it opens.** Tick projects with `Space` (or click the checkbox);
+  `a` toggles all/none.
+- **`s` cycles the sort**: size → last change → type → name; `r` reverses it.
+- The right pane shows **exactly which folders** that project loses, with the command that rebuilds
+  each. `Tab` moves there so you can untick single folders.
+- **`p` protects a project forever** — it shows a 🔒, can't be selected, and is skipped by every
+  `clean`, including `--yes`. Same as `rscan protect <name>`; undo with `rscan unprotect <name>`.
+- Projects changed in the last 3 days are marked **● active** and called out in the confirmation.
+- `d` / `b` / `c` show or hide dependencies / build output / caches; `t` switches between permanent
+  delete and the Recycle Bin / Trash.
+- `Enter` opens the confirmation — *"Clean 2 projects? 3 rebuildable folders · 9.41 GB"* — and
+  only **`Y`** proceeds; `N`, `Esc` and `Enter` go back. Mouse clicks work on rows, checkboxes and
+  every button.
+
+`rscan history` shows everything `clean` has ever removed (from its audit log).
 
 | Option | Meaning |
 |---|---|
-| `--deps` / `--build` / `--cache` | Only that category (combine freely) |
+| `--deps` / `--build` / `--cache` | Start with only that category shown (combine freely) |
 | `--older-than 3m` | Only projects untouched for that long (`30d`, `6w`, `3m`, `1y`) |
 | `--min-size 100M` | Ignore small folders |
-| `-n`, `--dry-run` | Show what would be deleted, delete nothing |
-| `--trash` | Move to Recycle Bin / Trash instead of deleting |
-| `-y`, `--yes` | No prompts (required in non-interactive shells) |
+| `-n`, `--dry-run` | Print what is rebuildable as a list, delete nothing |
+| `--trash` | Start in Recycle Bin / Trash mode |
+| `--plain` | Text list with a single Y/N question instead of the screen |
+| `-y`, `--yes` | Scripts: clean everything listed without asking (protected projects still skipped) |
 
 **Safety model** — `clean` is built to never delete anything you can't get back:
 

@@ -1,4 +1,5 @@
 pub mod clean;
+pub mod clean_tui;
 pub mod dupes;
 pub mod misc;
 pub mod overview;

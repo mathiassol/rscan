@@ -396,8 +396,8 @@ pub fn run(ctx: &Ctx, path: Option<PathBuf>, depth: usize, top: usize) -> Result
     if !hogs.is_empty() {
         let total: u64 = hogs.iter().map(|h| h.2).sum();
         println!(
-            "  {} {} in {} regeneratable folders",
-            style("Reclaimable").bold(),
+            "  {} {} in {} folders (dependencies, build output, caches)",
+            style("Rebuildable").bold(),
             style(ui::bytes(total)).yellow().bold(),
             hogs.len()
         );
@@ -417,7 +417,7 @@ pub fn run(ctx: &Ctx, path: Option<PathBuf>, depth: usize, top: usize) -> Result
         }
         t.print();
         ui::hint(&format!(
-            "Review & delete with {}",
+            "Review and pick (nothing is deleted without confirmation): {}",
             ui::cmd(&format!("rscan clean \"{}\"", root.display()))
         ));
         println!();

@@ -9,8 +9,9 @@ Examples:
   rscan projects             List every project on this machine
   rscan size                 Lines of code in the current project
   rscan size --all           Rank all projects by lines of code
-  rscan clean                Free space: node_modules, target, venvs…
-  rscan clean --build -n     Preview deleting only build outputs
+  rscan clean                Pick projects to clean (interactive, nothing preselected)
+  rscan clean -n             Preview what is rebuildable, delete nothing
+  rscan protect my-game      Make sure rscan never touches a project
   rscan scan C:\\             Lightning-fast disk usage breakdown
   rscan status               Uncommitted / unpushed work everywhere
   cd (rscan path myapp)      Jump to a project by name";
@@ -62,7 +63,7 @@ pub enum Cmd {
         long: bool,
     },
 
-    /// Delete regeneratable folders (dependencies, build output, caches)
+    /// Pick projects and remove their rebuildable folders (interactive; source is never touched)
     Clean {
         /// Project names or paths (default: all projects)
         targets: Vec<String>,
@@ -84,9 +85,12 @@ pub enum Cmd {
         /// Show what would be deleted, delete nothing
         #[arg(short = 'n', long)]
         dry_run: bool,
-        /// Don't ask for confirmation
+        /// Don't ask: clean everything listed (scripts; protected projects still skipped)
         #[arg(short, long)]
         yes: bool,
+        /// Plain text prompts instead of the interactive screen
+        #[arg(long)]
+        plain: bool,
         /// Move to the Recycle Bin / Trash instead of deleting (slower)
         #[arg(long)]
         trash: bool,
@@ -142,6 +146,26 @@ pub enum Cmd {
     Config {
         #[command(subcommand)]
         action: Option<ConfigAction>,
+    },
+
+    /// Never let `rscan clean` touch these projects (no args: list protected)
+    Protect {
+        /// Project names or paths
+        targets: Vec<String>,
+    },
+
+    /// Remove protection from projects
+    Unprotect {
+        /// Project names or paths
+        #[arg(required = true)]
+        targets: Vec<String>,
+    },
+
+    /// What `rscan clean` removed, and when
+    History {
+        /// How many entries to show
+        #[arg(short = 'n', long, default_value_t = 25)]
+        limit: usize,
     },
 
     /// Update rscan to the latest GitHub release

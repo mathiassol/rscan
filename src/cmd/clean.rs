@@ -4,9 +4,10 @@
 //!  1. Only folders matched by a rule *and* its marker (Cargo.toml next to
 //!     `target/`, pyvenv.cfg inside a venv, a .csproj next to `bin/`…).
 //!  2. Folders containing git-tracked files are skipped (someone committed them).
-//!  3. Everything is listed with path, size and how to regenerate it, and you
-//!     choose what goes (everything / build only / deps only / pick).
-//!  4. A final yes/no confirmation (default: no). Non-interactive use needs --yes.
+//!  3. Protected projects (`rscan protect`) are never touched.
+//!  4. In a terminal you pick projects/folders on an interactive screen where
+//!     nothing is preselected, then confirm Y/N (default: No). Text mode lists
+//!     everything and asks once; scripts need --yes.
 //!  5. Right before deletion each path is re-checked: still a real directory
 //!     (not a symlink/junction), not a filesystem root or your home folder.
 //!  6. Every deletion is appended to an audit log (clean-log.jsonl).
@@ -19,7 +20,7 @@ use crate::ui::{self, Align, Table};
 use crate::walk::{Analysis, Artifact, Project};
 use anyhow::{Result, bail};
 use console::{Term, style};
-use dialoguer::{Confirm, MultiSelect, Select, theme::ColorfulTheme};
+use dialoguer::{Confirm, theme::ColorfulTheme};
 use rayon::prelude::*;
 use serde::Serialize;
 use std::collections::HashMap;
@@ -38,34 +39,44 @@ pub struct Opts {
     pub dry_run: bool,
     pub yes: bool,
     pub trash: bool,
+    pub plain: bool,
 }
 
+/// One rebuildable folder that `clean` may remove.
 #[derive(Clone, Serialize)]
-struct Item {
-    project: String,
-    project_path: PathBuf,
-    path: PathBuf,
-    category: Category,
-    eco: &'static str,
-    regen: &'static str,
-    bytes: u64,
-    files: u64,
+pub struct Item {
+    pub project: String,
+    pub project_path: PathBuf,
+    pub path: PathBuf,
+    pub category: Category,
+    pub eco: &'static str,
+    pub regen: &'static str,
+    pub bytes: u64,
+    pub files: u64,
+    #[serde(skip)]
+    pub kinds: String,
+    #[serde(skip)]
+    pub project_newest: u64,
+    pub protected: bool,
 }
 
 impl Item {
-    fn from(p: &Project, a: &Artifact) -> Self {
+    fn from(p: &Project, a: &Analysis, art: &Artifact, protected: bool) -> Self {
         Item {
             project: p.label.clone(),
             project_path: p.path.clone(),
-            path: a.path.clone(),
-            category: a.rule.category,
-            eco: a.rule.eco,
-            regen: a.rule.regen,
-            bytes: a.bytes,
-            files: a.files,
+            path: art.path.clone(),
+            category: art.rule.category,
+            eco: art.rule.eco,
+            regen: art.rule.regen,
+            bytes: art.bytes,
+            files: art.files,
+            kinds: super::projects::kinds_label(&p.kinds),
+            project_newest: a.newest,
+            protected,
         }
     }
-    fn folder(&self) -> String {
+    pub fn folder(&self) -> String {
         self.path
             .strip_prefix(&self.project_path)
             .map(|r| r.display().to_string())
@@ -148,6 +159,19 @@ pub fn run(ctx: &Ctx, o: Opts) -> Result<()> {
     let (projects, analyses, roots) = gather(ctx, &o.targets)?;
     let now = ui::now_secs();
     let any_cat = o.deps || o.build || o.cache;
+    // The interactive screen is the default whenever a person is at the keyboard.
+    let interactive = !o.yes
+        && !o.dry_run
+        && !o.plain
+        && !ctx.json
+        && Term::stdout().is_term()
+        && Term::stderr().is_term();
+    let wanted = |c: Category| {
+        !any_cat
+            || (o.deps && c == Category::Deps)
+            || (o.build && c == Category::Build)
+            || (o.cache && c == Category::Cache)
+    };
 
     // ── collect candidates ─────────────────────────────────────────────
     let mut items: Vec<Item> = Vec::new();
@@ -161,14 +185,12 @@ pub fn run(ctx: &Ctx, o: Opts) -> Result<()> {
             }
             continue;
         }
+        let protected = ctx.cfg.is_protected(&p.path);
         for art in &a.artifacts {
-            let c = art.rule.category;
-            let wanted = !any_cat
-                || (o.deps && c == Category::Deps)
-                || (o.build && c == Category::Build)
-                || (o.cache && c == Category::Cache);
-            if wanted && art.bytes >= o.min_size.unwrap_or(1) {
-                items.push(Item::from(p, art));
+            // The screen shows every category (filters are toggles there);
+            // text mode applies the --deps/--build/--cache flags up front.
+            if (interactive || wanted(art.rule.category)) && art.bytes >= o.min_size.unwrap_or(1) {
+                items.push(Item::from(p, a, art, protected));
             }
         }
     }
@@ -212,6 +234,64 @@ pub fn run(ctx: &Ctx, o: Opts) -> Result<()> {
 
     items.sort_by_key(|a| std::cmp::Reverse(a.bytes));
 
+    // ── interactive screen ─────────────────────────────────────────────
+    if interactive {
+        if items.is_empty() {
+            println!(
+                "\n  {} Nothing rebuildable found — {} projects checked.\n",
+                style("✓").green().bold(),
+                projects.len()
+            );
+            return Ok(());
+        }
+        let mut notes = Vec::new();
+        if !tracked.is_empty() {
+            notes.push(format!(
+                "{} folder(s) hidden because git tracks files in them (safe by design).",
+                tracked.len()
+            ));
+        }
+        if too_recent > 0 {
+            notes.push(format!(
+                "{too_recent} recently active project(s) left out (--older-than)."
+            ));
+        }
+        if notes.is_empty() {
+            notes.push(
+                "Nothing is selected. Space selects a project, Tab lets you pick single folders, p protects a project forever."
+                    .into(),
+            );
+        }
+        let show = [
+            wanted(Category::Deps),
+            wanted(Category::Build),
+            wanted(Category::Cache),
+        ];
+        return match super::clean_tui::run(items, show, o.trash, notes)? {
+            super::clean_tui::Outcome::Clean { items, trash } => {
+                println!();
+                delete(&items, trash, false)
+            }
+            super::clean_tui::Outcome::Cancel => {
+                println!("  Cancelled — nothing was deleted.");
+                Ok(())
+            }
+        };
+    }
+
+    // Text / script modes never touch protected projects.
+    let protected: Vec<String> = {
+        let mut v: Vec<String> = items
+            .iter()
+            .filter(|i| i.protected)
+            .map(|i| i.project.clone())
+            .collect();
+        v.sort();
+        v.dedup();
+        v
+    };
+    items.retain(|i| !i.protected);
+
     if ctx.json {
         if o.dry_run || !o.yes {
             println!("{}", serde_json::to_string_pretty(&items)?);
@@ -240,6 +320,15 @@ pub fn run(ctx: &Ctx, o: Opts) -> Result<()> {
                 style(ui::short_path(&t.path)).dim()
             ));
         }
+        println!();
+    }
+    if !protected.is_empty() {
+        println!(
+            "  {} {} protected — skipped: {}",
+            style("🔒").yellow(),
+            protected.len(),
+            style(protected.join(", ")).dim()
+        );
         println!();
     }
     if items.is_empty() {
@@ -283,23 +372,17 @@ pub fn run(ctx: &Ctx, o: Opts) -> Result<()> {
         return Ok(());
     }
 
-    // ── choose ─────────────────────────────────────────────────────────
-    let selected: Vec<Item> = if o.yes {
-        items
-    } else {
-        if !Term::stderr().is_term() {
+    // ── plain-text confirmation (--plain) or scripted (--yes) ──────────
+    if !o.yes {
+        if !Term::stderr().is_term() || !Term::stdout().is_term() {
             bail!("refusing to delete without confirmation in a non-interactive shell; pass --yes");
         }
-        match choose(&items, any_cat)? {
-            Some(s) if !s.is_empty() => s,
-            _ => {
-                println!("  Cancelled — nothing deleted.");
-                return Ok(());
-            }
-        }
-    };
-
-    if !o.yes {
+        let projects_n = {
+            let mut v: Vec<&PathBuf> = items.iter().map(|i| &i.project_path).collect();
+            v.sort();
+            v.dedup();
+            v.len()
+        };
         let verb = if o.trash {
             "Move to trash"
         } else {
@@ -307,20 +390,21 @@ pub fn run(ctx: &Ctx, o: Opts) -> Result<()> {
         };
         let ok = Confirm::with_theme(&ColorfulTheme::default())
             .with_prompt(format!(
-                "{verb} {} folder{} ({})?",
-                selected.len(),
-                if selected.len() == 1 { "" } else { "s" },
-                ui::bytes(total(&selected))
+                "{verb} these {} folder{} in {projects_n} project{} ({})? Source code is not touched",
+                items.len(),
+                if items.len() == 1 { "" } else { "s" },
+                if projects_n == 1 { "" } else { "s" },
+                ui::bytes(total(&items))
             ))
             .default(false)
             .interact()?;
         if !ok {
-            println!("  Cancelled — nothing deleted.");
+            println!("  Cancelled — nothing was deleted.");
             return Ok(());
         }
     }
 
-    delete(&selected, o.trash, false)
+    delete(&items, o.trash, false)
 }
 
 fn print_items(items: &[Item]) {
@@ -375,76 +459,6 @@ fn print_summary(items: &[Item]) {
         "  {}",
         parts.join(style("  ·  ").dim().to_string().as_str())
     );
-}
-
-fn choose(items: &[Item], filtered: bool) -> Result<Option<Vec<Item>>> {
-    let theme = ColorfulTheme::default();
-    let of = |f: &dyn Fn(&Item) -> bool| items.iter().filter(|i| f(i)).cloned().collect::<Vec<_>>();
-    let mut options: Vec<(String, Option<Vec<Item>>)> = Vec::new();
-    options.push((
-        format!(
-            "Everything listed — {} in {} folders",
-            ui::bytes(total(items)),
-            items.len()
-        ),
-        Some(items.to_vec()),
-    ));
-    if !filtered {
-        let build = of(&|i| i.category != Category::Deps);
-        let deps = of(&|i| i.category == Category::Deps);
-        if !build.is_empty() && !deps.is_empty() {
-            options.push((
-                format!(
-                    "Build output + caches only — {} (keep dependencies)",
-                    ui::bytes(total(&build))
-                ),
-                Some(build),
-            ));
-            options.push((
-                format!("Dependencies only — {}", ui::bytes(total(&deps))),
-                Some(deps),
-            ));
-        }
-    }
-    options.push(("Let me pick folders…".into(), None));
-    options.push(("Cancel".into(), Some(Vec::new())));
-
-    let labels: Vec<&str> = options.iter().map(|(l, _)| l.as_str()).collect();
-    let Some(pick) = Select::with_theme(&theme)
-        .with_prompt("What should be cleaned?")
-        .items(&labels)
-        .default(0)
-        .interact_opt()?
-    else {
-        return Ok(None);
-    };
-    if let Some(sel) = &options[pick].1 {
-        return Ok(Some(sel.clone()));
-    }
-
-    let width = ui::term_width().saturating_sub(40).max(20);
-    let labels: Vec<String> = items
-        .iter()
-        .map(|i| {
-            format!(
-                "{:>9}  {:<5}  {}",
-                ui::bytes(i.bytes),
-                i.category.label(),
-                ui::truncate_left(&ui::short_path(&i.path), width)
-            )
-        })
-        .collect();
-    let defaults = vec![true; items.len()];
-    let Some(chosen) = MultiSelect::with_theme(&theme)
-        .with_prompt("Space toggles, Enter confirms")
-        .items(&labels)
-        .defaults(&defaults)
-        .max_length(20)
-        .interact_opt()?
-    else {
-        return Ok(None);
-    };
-    Ok(Some(chosen.into_iter().map(|i| items[i].clone()).collect()))
 }
 
 /// Last line of defence before an irreversible operation.

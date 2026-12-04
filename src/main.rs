@@ -82,6 +82,7 @@ fn dispatch(cli: Cli, ctx: &cmd::Ctx) -> anyhow::Result<()> {
             dry_run,
             yes,
             trash,
+            plain,
         }) => cmd::clean::run(
             ctx,
             cmd::clean::Opts {
@@ -94,6 +95,7 @@ fn dispatch(cli: Cli, ctx: &cmd::Ctx) -> anyhow::Result<()> {
                 dry_run,
                 yes,
                 trash,
+                plain,
             },
         ),
         Some(Cmd::Scan { path, depth, top }) => cmd::scan::run(ctx, path, depth, top),
@@ -106,6 +108,9 @@ fn dispatch(cli: Cli, ctx: &cmd::Ctx) -> anyhow::Result<()> {
         }) => cmd::dupes::run(ctx, path, min_size, top),
         Some(Cmd::Path { query }) => cmd::misc::path(ctx, &query),
         Some(Cmd::Config { action }) => cmd::misc::config(ctx, action),
+        Some(Cmd::Protect { targets }) => cmd::misc::protect(ctx, &targets, true),
+        Some(Cmd::Unprotect { targets }) => cmd::misc::protect(ctx, &targets, false),
+        Some(Cmd::History { limit }) => cmd::misc::history(ctx, limit),
         Some(Cmd::Update { check }) => update::run(check, cli.json),
         Some(Cmd::UpdateCheckWorker) => Ok(()),
         Some(Cmd::Completions { shell }) => {

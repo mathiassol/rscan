@@ -17,8 +17,12 @@ pub fn run(ctx: &Ctx) -> Result<()> {
     sp.finish();
 
     let total: u64 = analyses.iter().map(|a| a.bytes).sum();
-    let recl: u64 = analyses.iter().map(|a| a.reclaimable()).sum();
-    let folders: usize = analyses.iter().map(|a| a.artifacts.len()).sum();
+    // Protected projects are never cleaned, so they don't count as rebuildable.
+    let open: Vec<usize> = (0..projects.len())
+        .filter(|&i| !ctx.cfg.is_protected(&projects[i].path))
+        .collect();
+    let recl: u64 = open.iter().map(|&i| analyses[i].reclaimable()).sum();
+    let folders: usize = open.iter().map(|&i| analyses[i].artifacts.len()).sum();
     let cutoff = ui::now_secs().saturating_sub(ctx.cfg.stale_days * 86400);
     let stale: Vec<usize> = (0..projects.len())
         .filter(|&i| analyses[i].newest > 0 && analyses[i].newest < cutoff)
@@ -83,10 +87,10 @@ pub fn run(ctx: &Ctx) -> Result<()> {
     println!("  {}{}", label("On disk"), style(ui::bytes(total)).bold());
     println!(
         "  {}{}  {}",
-        label("Reclaimable"),
+        label("Rebuildable"),
         style(ui::bytes(recl)).yellow().bold(),
         style(format!(
-            "in {folders} regeneratable folders  →  rscan clean"
+            "deps, build output, caches in {folders} folders  →  review: rscan clean"
         ))
         .dim()
     );

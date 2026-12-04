@@ -17,6 +17,8 @@ pub struct Config {
     pub stale_days: u64,
     /// Check GitHub (at most daily, in the background) for new versions.
     pub update_check: bool,
+    /// Projects `rscan clean` must never touch (`rscan protect <name>`).
+    pub protected: Vec<PathBuf>,
 }
 
 impl Default for Config {
@@ -27,6 +29,7 @@ impl Default for Config {
             skip: Vec::new(),
             stale_days: 90,
             update_check: true,
+            protected: Vec::new(),
         }
     }
 }
@@ -75,9 +78,48 @@ impl Config {
              # max_depth:  how deep to search below each root\n\
              # skip:       extra folder names to ignore while searching\n\
              # stale_days: projects untouched this long count as stale\n\
-             # update_check: look for new rscan versions once a day (true/false)\n\n{body}"
+             # update_check: look for new rscan versions once a day (true/false)\n\
+             # protected:  projects `rscan clean` never touches (rscan protect / unprotect)\n\n{body}"
         );
         std::fs::write(&path, text).with_context(|| format!("writing {}", path.display()))
+    }
+
+    /// Is `project` (or a folder inside it) protected from `rscan clean`?
+    pub fn is_protected(&self, project: &Path) -> bool {
+        let canon = |p: &Path| {
+            let s = normalize(p).to_string_lossy().replace('\\', "/");
+            let s = s.trim_end_matches('/').to_string();
+            if cfg!(target_os = "linux") {
+                s
+            } else {
+                s.to_lowercase()
+            }
+        };
+        let me = canon(project);
+        self.protected.iter().any(|p| {
+            let p = canon(p);
+            me == p || me.starts_with(&format!("{p}/"))
+        })
+    }
+
+    /// Add (`on = true`) or remove protection for a project; returns whether it changed.
+    pub fn set_protected(&mut self, project: &Path, on: bool) -> bool {
+        let p = normalize(project);
+        if on {
+            if self.is_protected(&p) {
+                return false;
+            }
+            self.protected.push(p);
+            true
+        } else {
+            let before = self.protected.len();
+            let probe = Config {
+                protected: vec![p.clone()],
+                ..Config::default()
+            };
+            self.protected.retain(|x| !probe.is_protected(x));
+            self.protected.len() != before
+        }
     }
 
     /// Effective search roots: CLI override > config > home.

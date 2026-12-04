@@ -92,18 +92,21 @@ pub fn run(ctx: &Ctx, filter: Option<String>, sort: SortBy, quick: bool) -> Resu
             ("PROJECT", Align::Left),
             ("TYPE", Align::Left),
             ("SIZE", Align::Right),
-            ("CLEANABLE", Align::Right),
+            ("REBUILDABLE", Align::Right),
             ("LAST CHANGE", Align::Left),
             ("PATH", Align::Left),
         ])
         .flex(5)
     };
     for r in &rows {
-        let name = if r.git {
+        let mut name = if r.git {
             style(&r.label).bold().to_string()
         } else {
             format!("{} {}", style(&r.label).bold(), style("(no git)").dim())
         };
+        if ctx.cfg.is_protected(&r.path) {
+            name = format!("{name} {}", style("🔒").yellow());
+        }
         let kinds = style(kinds_label(&r.kinds)).cyan().to_string();
         let path = style(ui::short_path(&r.path)).dim().to_string();
         if quick {
@@ -127,7 +130,7 @@ pub fn run(ctx: &Ctx, filter: Option<String>, sort: SortBy, quick: bool) -> Resu
     let mut summary = format!("  {} projects", style(rows.len()).bold());
     if !quick {
         summary += &format!(
-            " · {} on disk · {} regeneratable",
+            " · {} on disk · {} rebuildable",
             style(ui::bytes(total)).bold(),
             style(ui::bytes(recl)).yellow().bold()
         );
@@ -138,7 +141,7 @@ pub fn run(ctx: &Ctx, filter: Option<String>, sort: SortBy, quick: bool) -> Resu
     println!("{summary}");
     if recl > 256 << 20 {
         ui::hint(&format!(
-            "Free {} with {}",
+            "{} of that is dependencies, build output and caches your tools can rebuild. {} lets you pick — nothing is preselected or deleted without a Y.",
             ui::bytes(recl),
             ui::cmd("rscan clean")
         ));

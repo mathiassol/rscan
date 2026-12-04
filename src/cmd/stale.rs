@@ -59,7 +59,7 @@ pub fn run(ctx: &Ctx, older_than: Option<u64>) -> Result<()> {
         ("TYPE", Align::Left),
         ("LAST CHANGE", Align::Left),
         ("SIZE", Align::Right),
-        ("CLEANABLE", Align::Right),
+        ("REBUILDABLE", Align::Right),
         ("GIT", Align::Left),
         ("PATH", Align::Left),
     ])
@@ -87,14 +87,14 @@ pub fn run(ctx: &Ctx, older_than: Option<u64>) -> Result<()> {
     let total: u64 = idx.iter().map(|&i| analyses[i].bytes).sum();
     let recl: u64 = idx.iter().map(|&i| analyses[i].reclaimable()).sum();
     println!(
-        "  {} stale projects use {} · {} of it is regeneratable",
+        "  {} stale projects use {} · {} of it is rebuildable",
         style(idx.len()).bold(),
         style(ui::bytes(total)).bold(),
         style(ui::bytes(recl)).yellow().bold()
     );
     if recl > 0 {
         ui::hint(&format!(
-            "Slim them down: {}",
+            "Review what could go (you pick, nothing preselected): {}",
             ui::cmd(&format!("rscan clean --older-than {days}d"))
         ));
     }

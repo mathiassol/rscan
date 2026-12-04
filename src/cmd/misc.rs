@@ -102,3 +102,108 @@ pub fn config(ctx: &Ctx, action: Option<ConfigAction>) -> Result<()> {
     }
     Ok(())
 }
+
+/// `rscan protect` / `rscan unprotect` — protected projects are never cleaned.
+pub fn protect(ctx: &Ctx, targets: &[String], on: bool) -> Result<()> {
+    let mut cfg = Config::load()?;
+    if targets.is_empty() {
+        ui::title("protect", "projects rscan clean will never touch");
+        if cfg.protected.is_empty() {
+            println!("  No protected projects yet.");
+            ui::hint(&format!(
+                "Protect one: {}  (or press p on the clean screen)",
+                ui::cmd("rscan protect <name or path>")
+            ));
+        } else {
+            for p in &cfg.protected {
+                let gone = if p.exists() {
+                    String::new()
+                } else {
+                    style("  (folder no longer exists)").dim().to_string()
+                };
+                println!("  {} {}{gone}", style("🔒").yellow(), ui::short_path(p));
+            }
+        }
+        println!();
+        return Ok(());
+    }
+    for t in targets {
+        // Exact names only: a typo must never protect/unprotect some other project.
+        let path = ctx.resolve_exact(t)?;
+        let changed = cfg.set_protected(&path, on);
+        let what = ui::short_path(&path);
+        match (on, changed) {
+            (true, true) => println!(
+                "  {} Protected {what} — rscan clean will never touch it",
+                style("🔒").yellow()
+            ),
+            (true, false) => println!("  {} {what} was already protected", style("i").cyan()),
+            (false, true) => println!("  {} {what} is no longer protected", style("✓").green()),
+            (false, false) => println!("  {} {what} wasn't protected", style("i").cyan()),
+        }
+    }
+    cfg.save()
+}
+
+/// `rscan history` — what clean removed, newest first, from the audit log.
+pub fn history(ctx: &Ctx, limit: usize) -> Result<()> {
+    #[derive(serde::Deserialize, serde::Serialize)]
+    struct Entry {
+        time: u64,
+        action: String,
+        path: std::path::PathBuf,
+        bytes: u64,
+        #[serde(default)]
+        eco: String,
+    }
+    let log = crate::config::data_dir().join("clean-log.jsonl");
+    let mut entries: Vec<Entry> = std::fs::read_to_string(&log)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect();
+    entries.sort_by_key(|e| std::cmp::Reverse(e.time));
+    if ctx.json {
+        entries.truncate(limit);
+        println!("{}", serde_json::to_string_pretty(&entries)?);
+        return Ok(());
+    }
+    ui::title("history", "what rscan clean removed");
+    if entries.is_empty() {
+        println!("  Nothing yet — rscan hasn't deleted anything on this machine.");
+        println!();
+        return Ok(());
+    }
+    let total: u64 = entries.iter().map(|e| e.bytes).sum();
+    let mut t = ui::Table::new(&[
+        ("WHEN", ui::Align::Left),
+        ("SIZE", ui::Align::Right),
+        ("HOW", ui::Align::Left),
+        ("FOR", ui::Align::Left),
+        ("FOLDER", ui::Align::Left),
+    ])
+    .flex(4);
+    for e in entries.iter().take(limit) {
+        t.row(vec![
+            format!("{} {}", ui::date(e.time), style(ui::ago(e.time)).dim()),
+            ui::bytes(e.bytes),
+            if e.action == "trash" {
+                style("trash").green().to_string()
+            } else {
+                "deleted".into()
+            },
+            e.eco.clone(),
+            ui::short_path(&e.path),
+        ]);
+    }
+    t.print();
+    println!();
+    println!(
+        "  {} removals in total · {} freed  {}",
+        entries.len(),
+        style(ui::bytes(total)).bold(),
+        style(format!("· log: {}", ui::short_path(&log))).dim()
+    );
+    println!();
+    Ok(())
+}
