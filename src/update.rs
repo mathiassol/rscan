@@ -26,12 +26,17 @@ use std::process::{Command, Stdio};
 pub const REPO: &str = "mathiassol/rscan";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const CHECK_EVERY: u64 = 24 * 3600;
+/// After a failed/aborted background check (offline, closed terminal…), retry this soon.
+const RETRY_EVERY: u64 = 3600;
 const REMIND_EVERY: u64 = 7 * 24 * 3600;
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct State {
+    /// Last *successful* check.
     last_check: u64,
+    /// Last time a background check was started.
+    last_attempt: u64,
     latest: Option<String>,
     notified_version: Option<String>,
     notified_at: u64,
@@ -279,11 +284,13 @@ pub fn background_check(cfg: &Config) {
     }
     let mut st = State::load();
     let now = ui::now_secs();
-    if now.saturating_sub(st.last_check) < CHECK_EVERY {
+    if now.saturating_sub(st.last_check) < CHECK_EVERY
+        || now.saturating_sub(st.last_attempt) < RETRY_EVERY
+    {
         return;
     }
-    // Claim the slot first so parallel invocations don't all spawn a check.
-    st.last_check = now;
+    // Claim the attempt first so parallel invocations don't all spawn a check.
+    st.last_attempt = now;
     st.save();
     if let Ok(exe) = std::env::current_exe() {
         let mut cmd = Command::new(exe);
@@ -296,6 +303,13 @@ pub fn background_check(cfg: &Config) {
             use std::os::windows::process::CommandExt;
             // own hidden console + process group: survives the parent, ignores its Ctrl+C
             cmd.creation_flags(0x0800_0000 | 0x0000_0200);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            // own process group: not hit by the terminal's SIGHUP/SIGINT when the
+            // command (or the terminal) finishes before the check does
+            cmd.process_group(0);
         }
         let _ = cmd.spawn();
     }

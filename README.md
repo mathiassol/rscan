@@ -283,12 +283,14 @@ On a 32-thread desktop: all 50 projects in the home folder found in **22 ms**, f
 
 ## Releasing (maintainers)
 
-Push a version tag — GitHub Actions builds Windows (x64, ARM64), Linux (x64, ARM64, static musl) and
-macOS (Intel, Apple Silicon) binaries with SHA-256 checksums and publishes the release the
-installers download from:
+Bump `version` in `Cargo.toml`, commit, and push a matching tag. GitHub Actions builds Windows (x64,
+ARM64), Linux (x64, ARM64, static musl) and macOS (Intel, Apple Silicon) binaries with SHA-256
+checksums and publishes the release. The install commands pick it up immediately, and existing users
+get the one-line notice within a day (`rscan update` installs it):
 
 ```sh
-git tag v0.1.0 && git push origin v0.1.0
+# Cargo.toml: version = "0.2.0"
+git commit -am "Release 0.2.0" && git tag v0.2.0 && git push origin main v0.2.0
 ```
 
 ## License
